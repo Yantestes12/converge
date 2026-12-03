@@ -2838,7 +2838,7 @@
                 })
                 .then(r => r.ok ? r.json() : null)
                 .then(json => {
-                    if (json && json.ok && Array.isArray(json.nucleos) && json.nucleos.length > 0) {
+                    if (json && json.ok && Array.isArray(json.nucleos)) {
                         ramBundle = json;
                         window._vagasSincronizadasReal = true;
                         return json;
@@ -2853,10 +2853,10 @@
             // Dispara aquecimento em t=0ms antes mesmo do aluno terminar de digitar o CPF
             fetchRamCatalogOnce();
 
-            function makeJsonResponse(payload) {
+            function makeJsonResponse(payload, sourceLabel = 'RAM') {
                 return new Response(JSON.stringify(payload), {
                     status: 200,
-                    headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-Integra-Portal-Source': 'RAM' }
+                    headers: { 'Content-Type': 'application/json; charset=utf-8', 'X-Integra-Portal-Source': sourceLabel }
                 });
             }
 
@@ -2877,39 +2877,52 @@
 
             window.fetch = async function(input, init) {
                 const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
+                const method = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
 
-                // Intercepta catálogos públicos para responder em ~0ms a partir da Memória Constante em RAM (sem fila no N8N)
-                if (urlStr.includes('w.ibrase.com.br/webhook/')) {
+                // Intercepta catálogos públicos e listagens do CONVERGE para responder em ~0ms via RAM e blindar webhooks N8N sem tabelas CONVERGE_*
+                if (method === 'GET' && urlStr.includes('w.ibrase.com.br/webhook/')) {
                     const isProjetos = urlStr.includes('/buscarprojetosaluno') || urlStr.includes('/projetos-get');
                     const isEspacos = urlStr.includes('/espacos-get') && !urlStr.includes('id=');
                     const isNucleos = urlStr.includes('/nucleos-get') && !urlStr.includes('id=');
                     const isModalidades = urlStr.includes('/buscarmodalidade') || urlStr.includes('/modalidades-get');
                     const isLocaisEv = urlStr.includes('/locais-evento-get');
+                    const isMatriculas =
+                        urlStr.includes('/matriculas-get') ||
+                        urlStr.includes('/matriculas-eventos-get') ||
+                        urlStr.includes('/buscarmatricula') ||
+                        urlStr.includes('/solicitacoes-edicao-get');
 
-                    if (isProjetos || isEspacos || isNucleos || isModalidades || isLocaisEv) {
+                    if (isMatriculas) {
+                        return makeJsonResponse([], 'CONVERGE-ISOLATED');
+                    }
+
+                    if (isModalidades) {
+                        const bundle = ramBundle || await fetchRamCatalogOnce();
+                        if (bundle && Array.isArray(bundle.modalidades) && bundle.modalidades.length > 0) {
+                            return makeJsonResponse(bundle.modalidades, 'RAM');
+                        }
+                        return origFetch(input, init);
+                    }
+
+                    if (isProjetos || isEspacos || isNucleos || isLocaisEv) {
                         const bundle = ramBundle || await fetchRamCatalogOnce();
                         if (bundle) {
-                            if (isProjetos && Array.isArray(bundle.projetos) && bundle.projetos.length > 0) {
-                                return makeJsonResponse(bundle.projetos);
+                            if (isProjetos) {
+                                return makeJsonResponse(Array.isArray(bundle.projetos) ? bundle.projetos : [], 'RAM');
                             }
-                            if (isEspacos && Array.isArray(bundle.espacos) && bundle.espacos.length > 0) {
-                                return makeJsonResponse(bundle.espacos);
+                            if (isEspacos) {
+                                return makeJsonResponse(Array.isArray(bundle.espacos) ? bundle.espacos : [], 'RAM');
                             }
-                            if (isNucleos && Array.isArray(bundle.nucleos) && bundle.nucleos.length > 0) {
+                            if (isNucleos) {
                                 window._vagasSincronizadasReal = true;
-                                return makeJsonResponse(bundle.nucleos);
+                                return makeJsonResponse(Array.isArray(bundle.nucleos) ? bundle.nucleos : [], 'RAM');
                             }
-                            if (isModalidades && Array.isArray(bundle.modalidades) && bundle.modalidades.length > 0) {
-                                return makeJsonResponse(bundle.modalidades);
-                            }
-                            if (isLocaisEv && Array.isArray(bundle.locaisEvento)) {
-                                return makeJsonResponse(bundle.locaisEvento);
+                            if (isLocaisEv) {
+                                return makeJsonResponse(Array.isArray(bundle.locaisEvento) ? bundle.locaisEvento : [], 'RAM');
                             }
                         }
-                        // Fallback transparente para o N8N caso a rota RAM ainda esteja reiniciando
-                        const fbResp = await origFetch(input, init);
-                        if (isNucleos && fbResp.ok) window._vagasSincronizadasReal = true;
-                        return fbResp;
+                        if (isNucleos) window._vagasSincronizadasReal = true;
+                        return makeJsonResponse([], 'CONVERGE-ISOLATED');
                     }
                 }
 
